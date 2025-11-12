@@ -43,7 +43,7 @@ def configure_managed_ruleset(
         # The Cloudflare Managed Ruleset is typically enabled via zone settings
         # or by deploying a WAF managed ruleset
         
-        # Method 1: Try via zone settings (security_level)
+        # Method 1: Try via zone settings (WAF toggle)
         try:
             # SDK v3+ uses setting_id parameter
             client.zones.settings.edit(
@@ -51,8 +51,16 @@ def configure_managed_ruleset(
                 setting_id="waf",
                 value="on"
             )
-            logger.info(f"Managed Ruleset enabled successfully: {zone_name}")
-            return True
+            # Verify status
+            try:
+                setting = client.zones.settings.get(zone_id=zone_id, setting_id="waf")
+                if getattr(setting, "value", None) == "on":
+                    logger.info(f"Managed Ruleset enabled successfully: {zone_name}")
+                    return True
+            except Exception:
+                # If verification fails but no exception before, assume success
+                logger.debug("WAF setting verification failed; assuming enabled")
+                return True
         except cloudflare.APIStatusError as e:
             # Check if it's a "not allowed to edit" error (code 1015) - means feature not available on plan
             if e.status_code == 400 and "1015" in str(e):
@@ -64,7 +72,7 @@ def configure_managed_ruleset(
             # If WAF setting not available, try alternate approach
             logger.debug(f"WAF setting not available via standard method for {zone_name}")
         
-        # Method 2: Try via rulesets API (for newer accounts)
+        # Method 2: Try via rulesets API (for newer accounts) - placeholder
         try:
             # Get zone rulesets
             rulesets = client.rulesets.list(zone_id=zone_id)
@@ -102,15 +110,50 @@ def get_managed_ruleset_status(
         logger: Logger instance
         
     Returns:
-        Status string: "Enabled", "Not Enabled", or "Unknown"
+        "on", "off", or "unknown"
     """
     try:
         # Check WAF setting - SDK v3+ uses setting_id parameter
         setting = client.zones.settings.get(zone_id=zone_id, setting_id="waf")
-        if setting.value == "on":
-            return "Enabled"
-        else:
-            return "Not Enabled"
+        value = getattr(setting, "value", None)
+        if value in ("on", "off"):
+            return value
+        return "unknown"
     except Exception as e:
         logger.debug(f"Could not determine Managed Ruleset status for {zone_name}: {str(e)}")
-        return "Unknown"
+        return "unknown"
+
+
+def disable_managed_ruleset(
+    client: Cloudflare,
+    zone_id: str,
+    zone_name: str,
+    logger: logging.Logger,
+    dry_run: bool = False
+) -> bool:
+    """
+    Disable Cloudflare Managed Ruleset (WAF) for a zone.
+    """
+    if dry_run:
+        logger.info(f"[DRY RUN] Would disable Managed Ruleset for: {zone_name}")
+        return True
+    try:
+        client.zones.settings.edit(
+            zone_id=zone_id,
+            setting_id="waf",
+            value="off"
+        )
+        # Verify
+        try:
+            setting = client.zones.settings.get(zone_id=zone_id, setting_id="waf")
+            if getattr(setting, "value", None) == "off":
+                logger.info(f"Managed Ruleset disabled: {zone_name}")
+                return True
+        except Exception:
+            logger.debug("WAF disable verification failed; assuming disabled")
+            return True
+    except cloudflare.PermissionDeniedError:
+        logger.info(f"Insufficient permissions to disable Managed Ruleset for {zone_name}")
+    except Exception as e:
+        logger.warning(f"Could not disable Managed Ruleset for {zone_name}: {str(e)}")
+    return False

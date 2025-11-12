@@ -6,7 +6,14 @@ import json
 import base64
 import logging
 from datetime import datetime
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
+import cloudflare
+from cloudflare import Cloudflare
+
+# helpers used during rollback
+from .redirects import remove_redirect
+from .rulesets import disable_managed_ruleset
+from .zones import disable_foundation_dns
 
 
 class RollbackWriter:
@@ -45,12 +52,16 @@ class RollbackWriter:
             self._initialize_file()
     
     def _initialize_file(self) -> None:
-        """Create rollback file with headers."""
+        """Create rollback file with headers if it doesn't exist."""
         try:
-            with open(self.rollback_file, 'w', encoding='utf-8', newline='') as f:
-                writer = csv.DictWriter(f, fieldnames=self.fieldnames)
-                writer.writeheader()
-            self.logger.debug(f"Initialized rollback file: {self.rollback_file}")
+            # Only write headers if file doesn't exist
+            if not os.path.exists(self.rollback_file):
+                with open(self.rollback_file, 'w', encoding='utf-8', newline='') as f:
+                    writer = csv.DictWriter(f, fieldnames=self.fieldnames)
+                    writer.writeheader()
+                self.logger.debug(f"Initialized rollback file: {self.rollback_file}")
+            else:
+                self.logger.debug(f"Rollback file already exists, will append: {self.rollback_file}")
         except Exception as e:
             self.logger.error(f"Failed to initialize rollback file: {str(e)}")
             raise
@@ -206,3 +217,155 @@ class RollbackWriter:
             rollback_action="Disable Foundation DNS",
             foundation_dns="True"
         )
+
+
+def _decode_additional_data(encoded: str, logger: logging.Logger) -> Dict[str, Any]:
+    if not encoded:
+        return {}
+    try:
+        json_str = base64.b64decode(encoded).decode()
+        return json.loads(json_str)
+    except Exception as e:
+        logger.debug(f"Failed to decode Additional Data: {str(e)}")
+        return {}
+
+
+def _remove_dns_records_from_file(
+    client: Cloudflare,
+    zone_id: str,
+    zone_name: str,
+    dns_file: str,
+    logger: logging.Logger,
+    dry_run: bool = False
+) -> int:
+    """Best-effort removal of DNS records listed in a JSON file."""
+    try:
+        if not dns_file or not os.path.exists(dns_file):
+            logger.info(f"DNS records file not found for rollback: {dns_file}")
+            return 0
+        with open(dns_file, 'r', encoding='utf-8') as f:
+            records = json.load(f)
+        if not isinstance(records, list):
+            logger.info(f"DNS records file is not a list: {dns_file}")
+            return 0
+        removed = 0
+        # Fetch current records once
+        try:
+            current = client.dns.records.list(zone_id=zone_id)
+        except Exception as e:
+            logger.warning(f"Could not list DNS records for {zone_name}: {str(e)}")
+            return 0
+        for rec in records:
+            r_type = rec.get('type')
+            r_name = rec.get('name')
+            r_content = rec.get('content')
+            if not (r_type and r_name and r_content):
+                continue
+            # find matches
+            matches: List[Any] = []
+            for item in current:
+                try:
+                    if getattr(item, 'type', None) == r_type and getattr(item, 'name', None) == r_name and getattr(item, 'content', None) == r_content:
+                        matches.append(item)
+                except Exception:
+                    continue
+            for m in matches:
+                rec_id = getattr(m, 'id', None)
+                if not rec_id:
+                    continue
+                if dry_run:
+                    logger.info(f"[DRY RUN] Would delete DNS record: {r_type} {r_name} -> {r_content}")
+                    removed += 1
+                    continue
+                try:
+                    client.dns.records.delete(zone_id=zone_id, dns_record_id=rec_id)
+                    logger.info(f"Deleted DNS record: {r_type} {r_name}")
+                    removed += 1
+                except Exception as e:
+                    logger.warning(f"Failed to delete DNS record {r_type} {r_name}: {str(e)}")
+        return removed
+    except Exception as e:
+        logger.warning(f"Failed DNS records rollback for {zone_name}: {str(e)}")
+        return 0
+
+
+def execute_rollback(
+    client: Cloudflare,
+    account_id: str,
+    rollback_file: str,
+    logger: logging.Logger,
+    dry_run: bool = False,
+    zone_name_filter: Optional[str] = None,
+    zone_id_filter: Optional[str] = None
+) -> Dict[str, Any]:
+    """Execute rollback steps from a rollback.csv file.
+
+    Returns a summary dict with counts.
+    """
+    if not os.path.exists(rollback_file):
+        logger.error(f"Rollback file not found: {rollback_file}")
+        return {"processed": 0, "succeeded": 0, "failed": 0}
+
+    processed = succeeded = failed = 0
+
+    with open(rollback_file, 'r', encoding='utf-8') as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            zone_name = row.get("Zone Name", "")
+            zone_id = row.get("Zone ID", "")
+            action = row.get("Action Performed", "")
+            rollback_action = row.get("Rollback Action", "")
+            redirect_list_id = row.get("Bulk Redirect List ID", "")
+            redirect_item_id = row.get("Bulk Redirect Item ID", "")
+            dns_file = row.get("DNS Records File", "")
+            additional = _decode_additional_data(row.get("Additional Data", ""), logger)
+
+            if zone_name_filter and zone_name_filter != zone_name:
+                continue
+            if zone_id_filter and zone_id_filter != zone_id:
+                continue
+
+            processed += 1
+            ok = False
+            try:
+                if rollback_action == "Delete Zone" and zone_id:
+                    if dry_run:
+                        logger.info(f"[DRY RUN] Would delete zone: {zone_name} ({zone_id})")
+                        ok = True
+                    else:
+                        client.zones.delete(zone_id=zone_id)
+                        logger.info(f"Deleted zone: {zone_name}")
+                        ok = True
+                elif rollback_action == "Remove Redirect" and redirect_list_id:
+                    ok = remove_redirect(
+                        client,
+                        account_id,
+                        redirect_list_id,
+                        zone_name,
+                        logger,
+                        item_id=redirect_item_id or None,
+                        dry_run=dry_run
+                    )
+                elif rollback_action == "Disable Managed Ruleset" and zone_id:
+                    ok = disable_managed_ruleset(client, zone_id, zone_name, logger, dry_run)
+                elif rollback_action == "Disable Foundation DNS" and zone_id:
+                    ok = disable_foundation_dns(client, zone_id, zone_name, logger, dry_run)
+                elif rollback_action == "Remove DNS Records" and dns_file and zone_id:
+                    removed = _remove_dns_records_from_file(client, zone_id, zone_name, dns_file, logger, dry_run)
+                    ok = removed >= 0  # best effort
+                else:
+                    logger.info(f"Skipping unsupported rollback action: {rollback_action} for {zone_name}")
+                    ok = True  # non-fatal
+            except cloudflare.PermissionDeniedError:
+                logger.warning(f"Permission denied during rollback: {rollback_action} for {zone_name}")
+                ok = False
+            except Exception as e:
+                logger.warning(f"Rollback failed: {rollback_action} for {zone_name} - {str(e)}")
+                ok = False
+
+            if ok:
+                succeeded += 1
+            else:
+                failed += 1
+
+    return {"processed": processed, "succeeded": succeeded, "failed": failed}

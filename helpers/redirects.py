@@ -196,6 +196,62 @@ def verify_redirect_added(
         return False
 
 
+def remove_redirect(
+    client: Cloudflare,
+    account_id: str,
+    list_id: str,
+    zone_name: str,
+    logger: logging.Logger,
+    item_id: Optional[str] = None,
+    dry_run: bool = False
+) -> bool:
+    """
+    Remove a redirect list item by ID, or by looking up the item for zone_name.
+    """
+    try:
+        if dry_run:
+            logger.info(f"[DRY RUN] Would remove redirect for {zone_name} from list {list_id}")
+            return True
+
+        # If ID not provided, try to find it
+        target_item_id = item_id
+        if not target_item_id:
+            items = client.rules.lists.items.list(account_id=account_id, list_id=list_id)
+            for item in items:
+                redirect = item.get("redirect", {}) if isinstance(item, dict) else getattr(item, "redirect", None)
+                source_url = redirect.get("source_url", "") if isinstance(redirect, dict) else getattr(redirect, "source_url", None)
+                if (source_url or "").rstrip("/") == zone_name.rstrip("/"):
+                    target_item_id = item.get("id") if isinstance(item, dict) else getattr(item, "id", None)
+                    break
+
+        if not target_item_id:
+            logger.info(f"No redirect item found for {zone_name} in list {list_id}")
+            return False
+
+        # Try SDK delete first
+        try:
+            client.rules.lists.items.delete(
+                account_id=account_id,
+                list_id=list_id,
+                body={"items": [{"id": target_item_id}]}
+            )
+            logger.info(f"Removed redirect item {target_item_id} for {zone_name}")
+            return True
+        except Exception:
+            # Fallback to direct HTTP call
+            import httpx
+            url = f"{client.base_url}/accounts/{account_id}/rules/lists/{list_id}/items"
+            headers = {"Authorization": f"Bearer {client.api_token}", "Content-Type": "application/json"}
+            with httpx.Client() as http_client:
+                resp = http_client.request("DELETE", url, headers=headers, json={"items": [{"id": target_item_id}]})
+                resp.raise_for_status()
+            logger.info(f"Removed redirect item {target_item_id} for {zone_name}")
+            return True
+    except Exception as e:
+        logger.warning(f"Failed to remove redirect for {zone_name}: {str(e)}")
+        return False
+
+
 def get_redirect_status(
     redirect_item_id: Optional[str],
     error: Optional[str]

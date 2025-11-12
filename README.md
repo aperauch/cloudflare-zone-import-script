@@ -36,6 +36,17 @@ Review the generated files:
 - `rollback.csv` - Information needed to undo changes
 - `cf_zone_setup.log` - Detailed logs
 
+### 5. Rollback (if needed)
+
+To undo the changes:
+
+```bash
+python3 cf_zone_setup.py \
+  --api-token YOUR_API_TOKEN \
+  --account-id YOUR_ACCOUNT_ID \
+  --rollback-file rollback.csv
+```
+
 ## Features
 
 - ✅ **Automated Zone Creation**: Create multiple Cloudflare zones from a CSV file
@@ -144,15 +155,34 @@ The script automatically generates a `rollback.csv` file containing all informat
 - Managed rulesets enabled
 - Bulk redirects added
 
-### Using the Rollback File
+### Automated Rollback
 
-**Important**: There is currently no automated rollback script. Use the `rollback.csv` to manually undo changes via:
+To undo changes recorded in `rollback.csv`, use the `--rollback-file` argument:
 
-1. **Cloudflare Dashboard**: Navigate to each zone and manually reverse the actions
-2. **Cloudflare API**: Use the information in `rollback.csv` to make API calls
-3. **CLI Tools**: Use `curl` or `wrangler` with the rollback data
+```bash
+# Rollback all changes in rollback.csv
+python3 cf_zone_setup.py --rollback-file rollback.csv
 
-### Example: Manual Rollback with API
+# Rollback with dry-run (preview what will be undone)
+python3 cf_zone_setup.py --rollback-file rollback.csv --dry-run
+
+# Rollback only a specific zone by name
+python3 cf_zone_setup.py --rollback-file rollback.csv --zone-name example.com
+
+# Rollback only a specific zone by ID
+python3 cf_zone_setup.py --rollback-file rollback.csv --zone-id abc123...
+```
+
+The rollback process will:
+- Delete zones that were created
+- Remove bulk redirect items that were added
+- Disable Foundation DNS if it was enabled
+- Disable Managed Ruleset (WAF) if it was enabled
+- Remove DNS records that were imported (best-effort, based on exported file)
+
+### Manual Rollback with API
+
+Alternatively, you can manually undo changes using the Cloudflare API:
 
 ```bash
 # Delete a zone that was created
@@ -181,18 +211,41 @@ The rollback file contains:
 
 ## Command-Line Arguments
 
+### Mode Selection
+
+**The script operates in one of two modes:**
+- **Run Mode**: Provide `--csv-file` to create/update zones
+- **Rollback Mode**: Provide `--rollback-file` to undo changes
+
+⚠️ **Important**: `--csv-file` and `--rollback-file` are mutually exclusive. You cannot use both at the same time.
+
+### Common Arguments
+
 | Argument          | Required | Description                                                      |
 | ----------------- | -------- | ---------------------------------------------------------------- |
 | `--api-token`     | Yes*     | Cloudflare API token (or set `CF_API_TOKEN` env var)            |
 | `--account-id`    | Yes*     | Cloudflare account ID (or set `CF_ACCOUNT_ID` env var)          |
+| `--log-file`      | No       | Path to log file (default: `cf_zone_setup.log`)                  |
+| `--dry-run`       | No       | Simulate operations without making actual API calls              |
+
+*Can be provided via environment variables
+
+### Run Mode Arguments
+
+| Argument          | Required | Description                                                      |
+| ----------------- | -------- | ---------------------------------------------------------------- |
 | `--csv-file`      | Yes      | Path to input CSV file                                           |
 | `--output-file`   | No       | Path to output CSV file (default: `results.csv`)                 |
 | `--rollback-file` | No       | Path to rollback CSV file (default: `rollback.csv`)              |
-| `--log-file`      | No       | Path to log file (default: `cf_zone_setup.log`)                  |
-| `--dry-run`       | No       | Simulate operations without making actual API calls              |
 | `--force`         | No       | Allow updates to existing zones                                  |
 
-*Can be provided via environment variables
+### Rollback Mode Arguments
+
+| Argument          | Required | Description                                                      |
+| ----------------- | -------- | ---------------------------------------------------------------- |
+| `--rollback-file` | Yes      | Path to rollback CSV file to undo changes                        |
+| `--zone-name`     | No       | Rollback only this zone name                                     |
+| `--zone-id`       | No       | Rollback only this zone ID                                       |
 
 ## Input CSV Format
 

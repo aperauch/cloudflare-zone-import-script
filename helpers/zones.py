@@ -342,6 +342,42 @@ def configure_foundation_dns(
         return False
 
 
+def disable_foundation_dns(
+    client: Cloudflare,
+    zone_id: str,
+    zone_name: str,
+    logger: logging.Logger,
+    dry_run: bool = False
+) -> bool:
+    """
+    Disable Foundation DNS for a zone.
+    """
+    if dry_run:
+        logger.info(f"[DRY RUN] Would disable Foundation DNS for: {zone_name}")
+        return True
+    try:
+        logger.info(f"Disabling Foundation DNS for: {zone_name}")
+        # Use the DNS settings API endpoint with PATCH method
+        import httpx
+        url = f"{client.base_url}/zones/{zone_id}/dns_settings"
+        headers = {
+            "Authorization": f"Bearer {client.api_token}",
+            "Content-Type": "application/json"
+        }
+        with httpx.Client() as http_client:
+            response = http_client.patch(
+                url,
+                headers=headers,
+                json={"foundation_dns": False}
+            )
+            response.raise_for_status()
+        logger.info(f"Foundation DNS disabled: {zone_name}")
+        return True
+    except Exception as e:
+        logger.warning(f"Error disabling Foundation DNS for {zone_name}: {str(e)}")
+        return False
+
+
 def get_zone_nameservers(zone_data: Dict[str, Any]) -> str:
     """
     Extract nameservers from zone data as comma-separated string.

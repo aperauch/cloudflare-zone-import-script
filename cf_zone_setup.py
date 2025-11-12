@@ -33,7 +33,7 @@ from helpers.csv_utils import (
     write_results_csv
 )
 from helpers.dns_utils import check_dnssec_status
-from helpers.rollback import RollbackWriter
+from helpers.rollback import RollbackWriter, execute_rollback
 from helpers.zones import (
     validate_account_id,
     check_zone_exists,
@@ -80,8 +80,8 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--csv-file",
         type=str,
-        required=True,
-        help="Path to input CSV file with zone configuration"
+        required=False,
+        help="Path to input CSV file with zone configuration (required for run mode)"
     )
     
     parser.add_argument(
@@ -94,7 +94,21 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--rollback-file",
         type=str,
-        help="Path to rollback CSV file (default: rollback.csv in output file directory)"
+        help="Path to rollback CSV file to undo changes (triggers rollback mode if --csv-file not provided)"
+    )
+    
+    parser.add_argument(
+        "--zone-name",
+        type=str,
+        help="(Rollback mode only) Rollback only this zone name",
+        default=None
+    )
+    
+    parser.add_argument(
+        "--zone-id",
+        type=str,
+        help="(Rollback mode only) Rollback only this zone ID",
+        default=None
     )
     
     parser.add_argument(
@@ -347,6 +361,7 @@ def process_zone(
             return result
         
         # Step 3: Create or update zone
+        zone_created_now = False
         if existing_zone and force:
             logger.info(f"Step 3/8: Updating existing zone (--force enabled)")
             zone_data = existing_zone
@@ -357,15 +372,18 @@ def process_zone(
             if not zone_data:
                 raise Exception("Zone creation failed")
             
-            # Write rollback entry for zone creation
-            if not existing_zone:
-                rollback_writer.write_zone_created(
-                    zone_name=zone_name,
-                    zone_id=zone_data["id"],
-                    zone_type=zone_type,
-                    license_type=license_type,
-                    account_id=account_id
-                )
+            zone_created_now = True
+        
+        # Write rollback entry for zone (both new and force-updated zones)
+        # This allows rollback to delete zones even when updated with --force
+        if zone_created_now or (existing_zone and force):
+            rollback_writer.write_zone_created(
+                zone_name=zone_name,
+                zone_id=zone_data["id"],
+                zone_type=zone_data.get("type", zone_type),
+                license_type=license_type,
+                account_id=account_id
+            )
         
         zone_id = zone_data["id"]
         result["Zone ID"] = zone_id
@@ -433,15 +451,6 @@ def process_zone(
                 logger,
                 dry_run
             )
-            
-            if redirect_item_id:
-                rollback_writer.write_redirect_added(
-                    zone_name=zone_name,
-                    zone_id=zone_id,
-                    redirect_list_id=row["redirect_list_id"],
-                    redirect_item_id=redirect_item_id,
-                    source_url=zone_name
-                )
         
         # Verification: Fetch zone details to confirm configuration
         logger.info("\nVerifying zone configuration...")
@@ -455,6 +464,8 @@ def process_zone(
                 managed_ruleset_verified = (ruleset_status == "on")
             except:
                 pass
+        # Reflect actual status in results CSV
+        result["Cloudflare Managed Ruleset Status"] = "Enabled" if managed_ruleset_verified else "Not Enabled"
         
         # Verification: Check Bulk Redirect status
         bulk_redirect_verified = False
@@ -471,6 +482,17 @@ def process_zone(
             )
             # Set the status based on actual verification
             result["Bulk Redirect Status"] = "Applied" if bulk_redirect_verified else "Not Applied"
+            
+            # Write rollback entry based on verification (not just item_id)
+            # remove_redirect() can look up items by zone_name if item_id is empty
+            if bulk_redirect_verified:
+                rollback_writer.write_redirect_added(
+                    zone_name=zone_name,
+                    zone_id=zone_id,
+                    redirect_list_id=row["redirect_list_id"],
+                    redirect_item_id=redirect_item_id or "",  # Empty string if None
+                    source_url=zone_name
+                )
         
         # Build comprehensive zone summary
         zone_summary = {
@@ -633,14 +655,75 @@ def main() -> int:
         # Parse arguments
         args = parse_arguments()
         
+        # Detect mode: rollback vs run
+        is_rollback_mode = args.rollback_file and not args.csv_file
+        is_run_mode = args.csv_file and not args.rollback_file
+        
+        # Validate mutual exclusivity
+        if args.csv_file and args.rollback_file:
+            print("ERROR: Cannot specify both --csv-file and --rollback-file. Use --csv-file for zone creation/updates, or --rollback-file to undo changes.", file=sys.stderr)
+            return 1
+        
+        if not args.csv_file and not args.rollback_file:
+            print("ERROR: Must specify either --csv-file (for zone operations) or --rollback-file (for rollback operations).", file=sys.stderr)
+            return 1
+        
         # Resolve credentials
         api_token, account_id = resolve_credentials(args)
         
-        # Resolve rollback file path
-        rollback_file = resolve_rollback_file(args)
-        
         # Setup logging
         logger = setup_logger(args.log_file, args.dry_run)
+        
+        # ROLLBACK MODE
+        if is_rollback_mode:
+            logger.info("Cloudflare Zone Automation - ROLLBACK MODE")
+            logger.info(f"Rollback File: {args.rollback_file}")
+            logger.info(f"Dry Run: {args.dry_run}")
+            if args.zone_name:
+                logger.info(f"Zone Name Filter: {args.zone_name}")
+            if args.zone_id:
+                logger.info(f"Zone ID Filter: {args.zone_id}")
+            
+            # Validate rollback file exists
+            if not os.path.exists(args.rollback_file):
+                logger.error(f"Rollback file not found: {args.rollback_file}")
+                return 1
+            
+            # Initialize Cloudflare client
+            client = initialize_cloudflare_client(api_token, logger)
+            
+            # Validate account ID
+            logger.info("Validating account credentials")
+            validate_account_id(client, account_id, logger)
+            
+            # Execute rollback
+            summary = execute_rollback(
+                client=client,
+                account_id=account_id,
+                rollback_file=args.rollback_file,
+                logger=logger,
+                dry_run=args.dry_run,
+                zone_name_filter=args.zone_name,
+                zone_id_filter=args.zone_id
+            )
+            
+            logger.info(f"\n{'='*60}")
+            logger.info("ROLLBACK SUMMARY")
+            logger.info(f"{'='*60}")
+            logger.info(f"Total operations: {summary['processed']}")
+            logger.info(f"Successful:       {summary['succeeded']}")
+            logger.info(f"Failed:           {summary['failed']}")
+            logger.info(f"{'='*60}\n")
+            
+            if summary.get('failed', 0) > 0:
+                logger.warning("Some rollback operations failed. Check logs for details.")
+                return 1
+            
+            logger.info("Rollback complete!")
+            return 0
+        
+        # RUN MODE (zone creation/updates)
+        rollback_file = resolve_rollback_file(args)
         
         logger.info("Cloudflare Zone Automation Script")
         logger.info(f"CSV File: {args.csv_file}")

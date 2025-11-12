@@ -1,0 +1,7 @@
+Zone Name,Zone ID,Action Performed,Rollback Action,Original Zone Type,Original License Type,Foundation DNS Enabled,DNS Records File,Managed Ruleset Enabled,Bulk Redirect List ID,Bulk Redirect Item ID,Timestamp,Additional Data
+transmedics.us,a7b46e4674ed5dd764a1305ad2f237bd,Zone Created,Delete Zone,Full,Enterprise,,,,,,,2025-11-12T02:14:10.936735Z,eyJhY2NvdW50X2lkIjoiNWRhMDczZTMxNjRmNDY0YTllNDUzMzY0ZTg4ODgyMTQifQ==
+transmedics.us,a7b46e4674ed5dd764a1305ad2f237bd,Foundation DNS Enabled,Disable Foundation DNS,,,True,,,,,2025-11-12T02:14:15.123456Z,
+transmedics.us,a7b46e4674ed5dd764a1305ad2f237bd,Redirect Added,Remove Redirect,,,,,,,cb2b8deeeee048e9b90d15aeab30f1f8,,2025-11-12T02:14:20.123456Z,eyJzb3VyY2VfdXJsIjoidHJhbnNtZWRpY3MudXMifQ==
+transmedics.site,72d6221bbd13f3d684869ecd14221677,Zone Created,Delete Zone,Full,Enterprise,,,,,,,2025-11-12T02:15:10.936735Z,eyJhY2NvdW50X2lkIjoiNWRhMDczZTMxNjRmNDY0YTllNDUzMzY0ZTg4ODgyMTQifQ==
+transmedics.site,72d6221bbd13f3d684869ecd14221677,Foundation DNS Enabled,Disable Foundation DNS,,,True,,,,,2025-11-12T02:15:15.123456Z,
+transmedics.site,72d6221bbd13f3d684869ecd14221677,Redirect Added,Remove Redirect,,,,,,,cb2b8deeeee048e9b90d15aeab30f1f8,,2025-11-12T02:15:20.123456Z,eyJzb3VyY2VfdXJsIjoidHJhbnNtZWRpY3Muc2l0ZSJ9

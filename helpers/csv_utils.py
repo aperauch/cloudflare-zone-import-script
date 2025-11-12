@@ -277,7 +277,7 @@ def write_results_csv(output_file: str, results: List[Dict[str, Any]], logger: l
     logger.info(f"Writing results to: {output_file}")
     
     with open(output_file, 'w', encoding='utf-8', newline='') as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction='ignore')
         writer.writeheader()
         writer.writerows(results)
     
