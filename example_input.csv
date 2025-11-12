@@ -1,0 +1,5 @@
+Zone Name,Zone Type,License Type,Enable Foundation DNS,DNS Record Source,Enable Cloudflare Managed Ruleset,Bulk Redirect List ID
+example.com,Full,Pro,True,Auto,True,
+test.com,Partial,Free,False,Custom,False,
+another.com,,,,Cloudflare,True,
+newzone.com,Full,Free,False,,False,

@@ -1,0 +1,3 @@
+Zone Name,Zone Type,License Type,Enable Foundation DNS,DNS Record Source,Enable Cloudflare Managed Ruleset,Bulk Redirect List ID
+transmedics.us,Full,Enterprise,True,Auto,False,cb2b8deeeee048e9b90d15aeab30f1f8
+transmedics.site,Full,Enterprise,True,Auto,False,cb2b8deeeee048e9b90d15aeab30f1f8
