@@ -42,6 +42,7 @@ env/
 # Output files
 results.csv
 rollback.csv
+rollback_ARCHIVE_*.csv
 cf_zone_setup.log
 
 # DNS record exports

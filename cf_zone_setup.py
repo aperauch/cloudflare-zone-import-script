@@ -33,7 +33,7 @@ from helpers.csv_utils import (
     write_results_csv
 )
 from helpers.dns_utils import check_dnssec_status
-from helpers.rollback import RollbackWriter, execute_rollback
+from helpers.rollback import RollbackWriter, execute_rollback, archive_and_clear_rollback_file
 from helpers.zones import (
     validate_account_id,
     check_zone_exists,
@@ -78,7 +78,7 @@ def parse_arguments() -> argparse.Namespace:
     )
     
     parser.add_argument(
-        "--csv-file",
+        "--import-file",
         type=str,
         required=False,
         help="Path to input CSV file with zone configuration (required for run mode)"
@@ -94,7 +94,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--rollback-file",
         type=str,
-        help="Path to rollback CSV file to undo changes (triggers rollback mode if --csv-file not provided)"
+        help="Path to rollback CSV file to undo changes (triggers rollback mode if --import-file not provided)"
     )
     
     parser.add_argument(
@@ -330,6 +330,8 @@ def process_zone(
         "Zone License": "",
         "Zone NS Servers": "",
         "DNS Records Imported": "0",
+        "DNS Records Proxied": "0",
+        "Proxy Enabled Records": "",
         "Export of DNS Records": "",
         "Cloudflare Managed Ruleset Status": "Not Enabled",
         "Bulk Redirect Status": "Not Applied",
@@ -390,6 +392,19 @@ def process_zone(
         result["Zone Status"] = zone_data["status"]
         result["Zone NS Servers"] = get_zone_nameservers(zone_data)
         
+        # Display nameservers with registrar update reminder
+        if result["Zone NS Servers"]:
+            ns_list = result["Zone NS Servers"].split(",")
+            logger.info(f"\n{'='*60}")
+            logger.info(f"CLOUDFLARE NAMESERVERS FOR {zone_name}")
+            logger.info(f"{'='*60}")
+            for ns in ns_list:
+                logger.info(f"  • {ns}")
+            logger.info(f"{'='*60}")
+            logger.warning(f"⚠️  IMPORTANT: Update your DNS registrar to use these nameservers!")
+            logger.warning(f"   The zone will not be active until NS records are changed at your registrar.")
+            logger.info(f"{'='*60}\n")
+        
         # Step 4: Update zone plan/license
         logger.info("Step 4/8: Configuring zone license")
         plan_updated = update_zone_plan(client, zone_id, zone_name, license_type, logger, dry_run)
@@ -430,6 +445,54 @@ def process_zone(
             if dns_summary and dns_summary.get("imported_count"):
                 result["DNS Records Imported"] = str(dns_summary["imported_count"])
                 logger.info(f"✓ DNS Records: {dns_summary['imported_count']} imported, {dns_summary.get('rejected_count', 0)} rejected")
+                
+                # Process proxy information if available
+                if dns_summary.get("proxy_summary"):
+                    proxy_summary = dns_summary["proxy_summary"]
+                    total_proxied = proxy_summary.get("total_proxied", 0)
+                    proxied_records = proxy_summary.get("proxied_records", [])
+                    
+                    result["DNS Records Proxied"] = str(total_proxied)
+                    
+                    # Format proxied records list for CSV
+                    if proxied_records:
+                        proxy_list = []
+                        for rec in proxied_records:
+                            action_str = "✓" if rec.get("action") == "enabled_proxy" else "✓ (was)"
+                            proxy_list.append(f"{action_str} {rec['type']} {rec['name']}")
+                        result["Proxy Enabled Records"] = "; ".join(proxy_list[:10])  # Limit to first 10
+                        if len(proxied_records) > 10:
+                            result["Proxy Enabled Records"] += f"; ... and {len(proxied_records) - 10} more"
+                    
+                    # Log proxy details to console and log file
+                    logger.info(f"")
+                    logger.info(f"{'='*60}")
+                    logger.info(f"DNS PROXY SUMMARY FOR {zone_name}")
+                    logger.info(f"{'='*60}")
+                    logger.info(f"Total records with proxy enabled: {total_proxied}")
+                    
+                    if proxied_records:
+                        logger.info(f"\nProxied records:")
+                        for rec in proxied_records:
+                            action = "Enabled proxy" if rec.get("action") == "enabled_proxy" else "Already proxied"
+                            logger.info(f"  ✓ {rec['type']:6} {rec['name']:30} -> {rec['content']:20} ({action})")
+                    
+                    non_proxied = proxy_summary.get("non_proxied_records", [])
+                    if non_proxied:
+                        logger.info(f"\nNon-proxyable records (MX, TXT, NS, etc.): {len(non_proxied)}")
+                        for rec in non_proxied[:5]:  # Show first 5
+                            logger.info(f"  ○ {rec['type']:6} {rec['name']:30} -> {rec['content']:20}")
+                        if len(non_proxied) > 5:
+                            logger.info(f"  ... and {len(non_proxied) - 5} more non-proxyable records")
+                    
+                    errors = proxy_summary.get("errors", [])
+                    if errors:
+                        logger.warning(f"\nProxy errors: {len(errors)}")
+                        for err in errors:
+                            logger.warning(f"  ✗ {err.get('type', 'Unknown')} {err.get('name', 'Unknown')} - {err.get('error', 'Unknown error')}")
+                    
+                    logger.info(f"{'='*60}\n")
+            
             rollback_writer.write_dns_configured(zone_name, zone_id, dns_file)
         
         # Step 7: Configure Managed Ruleset
@@ -642,6 +705,37 @@ def print_summary(results: List[Dict[str, Any]], logger: logging.Logger) -> None
     logger.info(f"Failed:         {failed_count}")
     logger.info(f"Skipped:        {skipped_count}")
     logger.info(f"{'='*60}\n")
+    
+    # Display NS records reminder for successfully created/updated zones
+    zones_with_ns = []
+    for r in results:
+        if r["Outcome"] == OUTCOME_SUCCESS and r.get("Zone NS Servers"):
+            zones_with_ns.append({
+                "name": r["Zone Name"],
+                "ns_servers": r["Zone NS Servers"].split(",")
+            })
+    
+    if zones_with_ns:
+        logger.info(f"\n{'='*60}")
+        logger.info("⚠️  NEXT STEPS: UPDATE YOUR DNS REGISTRAR")
+        logger.info(f"{'='*60}")
+        logger.warning("For your zones to become active, you MUST update the nameserver")
+        logger.warning("(NS) records at your domain registrar to point to Cloudflare.")
+        logger.info(f"\n{'='*60}")
+        
+        for zone_info in zones_with_ns:
+            logger.info(f"\n{zone_info['name']}:")
+            logger.info(f"  Update your registrar to use these nameservers:")
+            for ns in zone_info['ns_servers']:
+                logger.info(f"    • {ns}")
+        
+        logger.info(f"\n{'='*60}")
+        logger.warning("ℹ️  How to update nameservers:")
+        logger.warning("   1. Log into your domain registrar (e.g., GoDaddy, Namecheap, etc.)")
+        logger.warning("   2. Find the DNS/Nameserver settings for each domain")
+        logger.warning("   3. Replace existing nameservers with the Cloudflare nameservers listed above")
+        logger.warning("   4. Save changes (propagation may take up to 24-48 hours)")
+        logger.info(f"{'='*60}\n")
 
 
 def main() -> int:
@@ -656,16 +750,16 @@ def main() -> int:
         args = parse_arguments()
         
         # Detect mode: rollback vs run
-        is_rollback_mode = args.rollback_file and not args.csv_file
-        is_run_mode = args.csv_file and not args.rollback_file
+        is_rollback_mode = args.rollback_file and not args.import_file
+        is_run_mode = args.import_file and not args.rollback_file
         
         # Validate mutual exclusivity
-        if args.csv_file and args.rollback_file:
-            print("ERROR: Cannot specify both --csv-file and --rollback-file. Use --csv-file for zone creation/updates, or --rollback-file to undo changes.", file=sys.stderr)
+        if args.import_file and args.rollback_file:
+            print("ERROR: Cannot specify both --import-file and --rollback-file. Use --import-file for zone creation/updates, or --rollback-file to undo changes.", file=sys.stderr)
             return 1
         
-        if not args.csv_file and not args.rollback_file:
-            print("ERROR: Must specify either --csv-file (for zone operations) or --rollback-file (for rollback operations).", file=sys.stderr)
+        if not args.import_file and not args.rollback_file:
+            print("ERROR: Must specify either --import-file (for zone operations) or --rollback-file (for rollback operations).", file=sys.stderr)
             return 1
         
         # Resolve credentials
@@ -720,21 +814,33 @@ def main() -> int:
                 return 1
             
             logger.info("Rollback complete!")
+            
+            # Archive and clear rollback file after successful rollback
+            if summary['processed'] > 0 and not (args.zone_name or args.zone_id):
+                # Only archive if we processed all entries (no filters)
+                logger.info("Archiving rollback file...")
+                if archive_and_clear_rollback_file(args.rollback_file, logger, args.dry_run):
+                    logger.info("Rollback file archived and cleared successfully")
+                else:
+                    logger.warning("Failed to archive rollback file, but rollback was successful")
+            elif args.zone_name or args.zone_id:
+                logger.info("Rollback file not archived (partial rollback with filters)")
+            
             return 0
         
         # RUN MODE (zone creation/updates)
         rollback_file = resolve_rollback_file(args)
         
         logger.info("Cloudflare Zone Automation Script")
-        logger.info(f"CSV File: {args.csv_file}")
+        logger.info(f"Import File: {args.import_file}")
         logger.info(f"Output File: {args.output_file}")
         logger.info(f"Rollback File: {rollback_file}")
         logger.info(f"Dry Run: {args.dry_run}")
         logger.info(f"Force Update: {args.force}")
         
         # Validate CSV file exists
-        if not os.path.exists(args.csv_file):
-            logger.error(f"CSV file not found: {args.csv_file}")
+        if not os.path.exists(args.import_file):
+            logger.error(f"Import file not found: {args.import_file}")
             return 1
         
         # Initialize Cloudflare client
@@ -751,7 +857,7 @@ def main() -> int:
         results = process_zones(
             client,
             account_id,
-            args.csv_file,
+            args.import_file,
             rollback_writer,
             logger,
             args.dry_run,

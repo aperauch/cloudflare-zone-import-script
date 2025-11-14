@@ -267,6 +267,8 @@ def write_results_csv(output_file: str, results: List[Dict[str, Any]], logger: l
         "Zone License",
         "Zone NS Servers",
         "DNS Records Imported",
+        "DNS Records Proxied",
+        "Proxy Enabled Records",
         "Export of DNS Records",
         "Cloudflare Managed Ruleset Status",
         "Bulk Redirect Status",

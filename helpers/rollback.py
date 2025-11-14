@@ -369,3 +369,79 @@ def execute_rollback(
                 failed += 1
 
     return {"processed": processed, "succeeded": succeeded, "failed": failed}
+
+
+def archive_and_clear_rollback_file(
+    rollback_file: str,
+    logger: logging.Logger,
+    dry_run: bool = False
+) -> bool:
+    """
+    Archive the rollback file with timestamp and clear the original.
+    
+    Args:
+        rollback_file: Path to rollback CSV file
+        logger: Logger instance
+        dry_run: Whether running in dry-run mode
+        
+    Returns:
+        True if successful, False otherwise
+    """
+    try:
+        # Check if file exists and has content beyond headers
+        if not os.path.exists(rollback_file):
+            logger.debug("Rollback file does not exist, nothing to archive")
+            return True
+        
+        # Read the file to check if it has data rows
+        with open(rollback_file, 'r', encoding='utf-8') as f:
+            reader = csv.DictReader(f)
+            rows = list(reader)
+        
+        if not rows:
+            logger.debug("Rollback file is empty, nothing to archive")
+            return True
+        
+        if dry_run:
+            logger.info(f"[DRY RUN] Would archive rollback file with {len(rows)} entries")
+            return True
+        
+        # Create archive filename with timestamp
+        from pathlib import Path
+        rollback_path = Path(rollback_file)
+        timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        archive_name = f"{rollback_path.stem}_ARCHIVE_{timestamp}{rollback_path.suffix}"
+        archive_path = rollback_path.parent / archive_name
+        
+        # Copy to archive
+        import shutil
+        shutil.copy2(rollback_file, archive_path)
+        logger.info(f"Archived rollback file: {archive_path}")
+        
+        # Clear the original file (keep headers only)
+        fieldnames = [
+            "Zone Name",
+            "Zone ID",
+            "Action Performed",
+            "Rollback Action",
+            "Original Zone Type",
+            "Original License Type",
+            "Foundation DNS Enabled",
+            "DNS Records File",
+            "Managed Ruleset Enabled",
+            "Bulk Redirect List ID",
+            "Bulk Redirect Item ID",
+            "Timestamp",
+            "Additional Data"
+        ]
+        
+        with open(rollback_file, 'w', encoding='utf-8', newline='') as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+        
+        logger.info(f"Cleared rollback file: {rollback_file}")
+        return True
+        
+    except Exception as e:
+        logger.error(f"Failed to archive and clear rollback file: {str(e)}")
+        return False
