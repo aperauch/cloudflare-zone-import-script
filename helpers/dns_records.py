@@ -2,7 +2,7 @@
 
 import json
 import logging
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 import cloudflare
 from cloudflare import Cloudflare
 
@@ -590,7 +590,3 @@ def export_dns_records(
     except Exception as e:
         logger.error(f"Error exporting DNS records for {zone_name}: {str(e)}")
         return None
-
-
-# Fix missing import
-from typing import Tuple

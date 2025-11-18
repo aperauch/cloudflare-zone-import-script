@@ -146,8 +146,10 @@ def resolve_credentials(args: argparse.Namespace) -> tuple[str, str]:
     Raises:
         ValueError: If credentials are not provided
     """
-    # Load environment variables from .env file if present
-    load_dotenv()
+    # Load environment variables from .env file in script's directory
+    script_dir = Path(__file__).parent.resolve()
+    env_path = script_dir / ".env"
+    load_dotenv(dotenv_path=env_path)
     
     # API token: CLI argument takes precedence over env var
     api_token = args.api_token or os.getenv("CF_API_TOKEN")
